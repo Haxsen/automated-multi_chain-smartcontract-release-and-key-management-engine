@@ -85,7 +85,7 @@ jobs:
         run: docker run --rm -v "$PWD:/repo" -w /repo "$CONFTEST_IMAGE" test --policy policy/release --namespace release release-plan.json
 
       - name: Assume environment-scoped release role (OIDC, 1h, no stored keys)
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ vars.AWS_RELEASE_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
@@ -101,7 +101,7 @@ jobs:
 
       - name: Install cosign
         if: always() && steps.release.outputs.manifest != ''
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign manifest (Sigstore keyless, bound to this workflow's identity)
         if: always() && steps.release.outputs.manifest != ''
