@@ -4,3 +4,4 @@
 *.sol text eol=lf linguist-language=Solidity
 *.sh text eol=lf
 *.png binary
+*.sig binary

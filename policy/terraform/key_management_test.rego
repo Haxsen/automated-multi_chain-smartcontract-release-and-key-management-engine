@@ -65,6 +65,69 @@ test_sign_without_message_type_is_denied if {
 	contains(msg, "DIGEST")
 }
 
+test_sign_without_algorithm_is_denied if {
+	inp := sign_statement([{"test": "StringEquals", "variable": "kms:MessageType", "values": ["DIGEST"]}])
+	some msg in terraform.deny with input as inp
+	contains(msg, "must pin kms:SigningAlgorithm")
+}
+
+# ── post-quantum (ML-DSA, FIPS 204) attestation key ──
+
+pq_key(spec) := json.patch(good_signing_key, [{"op": "replace", "path": "/resource/aws_kms_key/deployer/0/customer_master_key_spec", "value": spec}])
+
+test_ml_dsa_65_and_87_keys_pass if {
+	count(terraform.deny) == 0 with input as pq_key("ML_DSA_65")
+	count(terraform.deny) == 0 with input as pq_key("ML_DSA_87")
+}
+
+test_ml_dsa_44_key_is_denied if {
+	some msg in terraform.deny with input as pq_key("ML_DSA_44")
+	contains(msg, "ML_DSA_65/87")
+}
+
+test_ml_dsa_sign_with_raw_passes if {
+	inp := sign_statement([
+		{"test": "StringEquals", "variable": "kms:SigningAlgorithm", "values": ["ML_DSA_SHAKE_256"]},
+		{"test": "StringEquals", "variable": "kms:MessageType", "values": ["RAW"]},
+	])
+	count(terraform.deny) == 0 with input as inp
+}
+
+test_ml_dsa_sign_with_external_mu_is_denied if {
+	inp := sign_statement([
+		{"test": "StringEquals", "variable": "kms:SigningAlgorithm", "values": ["ML_DSA_SHAKE_256"]},
+		{"test": "StringEquals", "variable": "kms:MessageType", "values": ["EXTERNAL_MU"]},
+	])
+	some msg in terraform.deny with input as inp
+	contains(msg, "ML_DSA_SHAKE_256 must require kms:MessageType = RAW")
+}
+
+test_ecdsa_over_raw_messages_is_denied if {
+	inp := sign_statement([
+		{"test": "StringEquals", "variable": "kms:SigningAlgorithm", "values": ["ECDSA_SHA_256"]},
+		{"test": "StringEquals", "variable": "kms:MessageType", "values": ["RAW"]},
+	])
+	some msg in terraform.deny with input as inp
+	contains(msg, "ECDSA_SHA_256 must require kms:MessageType = DIGEST")
+}
+
+test_mixing_algorithms_in_one_statement_is_denied if {
+	inp := sign_statement([
+		{"test": "StringEquals", "variable": "kms:SigningAlgorithm", "values": ["ECDSA_SHA_256", "ML_DSA_SHAKE_256"]},
+		{"test": "StringEquals", "variable": "kms:MessageType", "values": ["DIGEST", "RAW"]},
+	])
+	count([msg | some msg in terraform.deny; contains(msg, "must require kms:MessageType")]) == 2 with input as inp
+}
+
+test_unapproved_signing_algorithm_is_denied if {
+	inp := sign_statement([
+		{"test": "StringEquals", "variable": "kms:SigningAlgorithm", "values": ["RSASSA_PKCS1_V1_5_SHA_256"]},
+		{"test": "StringEquals", "variable": "kms:MessageType", "values": ["DIGEST"]},
+	])
+	some msg in terraform.deny with input as inp
+	contains(msg, "is not approved")
+}
+
 test_wildcard_actions_are_denied if {
 	inp := {"data": {"aws_iam_policy_document": {"p": [{"statement": [{"sid": "Bad", "actions": ["kms:*"], "resources": ["*"]}]}]}}}
 	some msg in terraform.deny with input as inp

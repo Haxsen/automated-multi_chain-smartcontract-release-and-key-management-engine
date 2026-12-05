@@ -28,6 +28,7 @@ def test_repository_mainnet_profile_with_variables():
         "RELEASE_OWNER": "0x1111111111111111111111111111111111111111",
         "EXPECTED_DEPLOYER": "0x2222222222222222222222222222222222222222",
         "AWS_KMS_KEY_ID": "alias/web3-release-mainnet-deployer",
+        "AWS_PQ_KMS_KEY_ID": "alias/web3-release-mainnet-pq-attestation",
     }
     config = load_config(REPO_ROOT / "release.toml", env=env)
     profile = config.load_profile("mainnet", env=env)
@@ -35,6 +36,10 @@ def test_repository_mainnet_profile_with_variables():
     assert profile.secrets == "aws:web3-release/mainnet/config"
     assert all(c.rpc_is_secret for c in profile.chains)
     assert {c.chain_id for c in profile.chains} == {1, 42161, 10}
+    att = profile.attestation
+    assert att and (att.type, att.algorithm) == ("kms", "ML-DSA-65")
+    assert att.key_id == env["AWS_PQ_KMS_KEY_ID"]
+    assert att.public_key == "keys/mainnet-attestation.pub.pem"
 
 
 @pytest.mark.parametrize(

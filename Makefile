@@ -25,13 +25,14 @@ help: ## Show this help
 
 # ───────────────────────────── demo ──────────────────────────────────────────
 .PHONY: demo
-demo: ## Local demo: 3 chains -> deploy -> verify -> idempotent re-run -> drift audit
+demo: ## Local demo: 3 chains -> deploy -> verify -> idempotent re-run -> drift audit -> ML-DSA verify
 	docker compose up --build --detach --wait anvil-l1 anvil-arb anvil-op
 	docker compose run --rm --no-deps release plan --profile local --out deployments/local/plan.json
 	$(RUN) $(CONFTEST_IMAGE) test --policy policy/release --namespace release deployments/local/plan.json
 	docker compose run --rm --no-deps release release --profile local
 	docker compose run --rm --no-deps release release --profile local
 	docker compose run --rm --no-deps release audit --profile local
+	docker compose run --rm --no-deps release verify-attestation --profile local
 	docker compose down
 
 # ───────────────────────────── tests ─────────────────────────────────────────
@@ -41,8 +42,8 @@ test: test-contracts test-engine test-policy ## Run every test suite
 test-contracts: ## Foundry unit, fuzz and invariant tests (CI profile)
 	docker run --rm -e FOUNDRY_PROFILE=ci -v "$(CURDIR)/contracts:/app" -w /app --entrypoint forge $(FOUNDRY_IMAGE) test
 
-test-engine: ## Python engine: ruff + pytest
-	$(RUN) -w /repo/engine $(PYTHON_IMAGE) sh -c "pip install -q --root-user-action=ignore --require-hashes -r requirements-dev.lock \
+test-engine: ## Python engine: ruff + pytest (incl. real ML-DSA via OpenSSL 3.5)
+	$(RUN) -e REQUIRE_ML_DSA=1 -w /repo/engine $(PYTHON_IMAGE) sh -c "pip install -q --root-user-action=ignore --require-hashes -r requirements-dev.lock \
 		&& ruff check release_engine tests && ruff format --check release_engine tests && python -m pytest -p no:cacheprovider"
 
 test-policy: ## OPA policy unit tests + Terraform policy check

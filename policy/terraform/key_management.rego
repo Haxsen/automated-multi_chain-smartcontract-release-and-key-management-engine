@@ -30,13 +30,35 @@ has_condition(stmt, variable, value) if {
 	value in c.values
 }
 
+condition_values(stmt, variable) := {v |
+	some c in stmt.condition
+	c.variable == variable
+	some v in c.values
+}
+
+allows_sign(stmt) if {
+	is_allow(stmt)
+	"kms:Sign" in stmt.actions
+}
+
 # ─────────────────────────────── KMS ────────────────────────────────────────
+
+# Two kinds of signing key exist, nothing else:
+#   ECC_SECG_P256K1   EVM deployer (secp256k1, the only curve Ethereum accepts)
+#   ML_DSA_65 / _87   post-quantum release attestation (NIST FIPS 204, category >= 3;
+#                     ML_DSA_44 is category 2 - too weak for long-lived records)
+approved_signing_key_specs := {"ECC_SECG_P256K1", "ML_DSA_65", "ML_DSA_87"}
+
+# Every signing algorithm must come with its one correct message type.
+#   ECDSA_SHA_256     -> DIGEST  Ethereum signs keccak256 digests; KMS must never hash
+#   ML_DSA_SHAKE_256  -> RAW     pure ML-DSA over the statement itself
+sign_message_type := {"ECDSA_SHA_256": "DIGEST", "ML_DSA_SHAKE_256": "RAW"}
 
 deny contains msg if {
 	some [name, key] in resources("aws_kms_key")
 	key.key_usage == "SIGN_VERIFY"
-	key.customer_master_key_spec != "ECC_SECG_P256K1"
-	msg := sprintf("aws_kms_key.%s: EVM signing keys must be ECC_SECG_P256K1 (secp256k1)", [name])
+	not key.customer_master_key_spec in approved_signing_key_specs
+	msg := sprintf("aws_kms_key.%s: signing keys must be ECC_SECG_P256K1 (EVM secp256k1) or ML_DSA_65/87 (post-quantum), not %v", [name, key.customer_master_key_spec])
 }
 
 deny contains msg if {
@@ -66,21 +88,31 @@ deny contains msg if {
 	msg := sprintf("aws_kms_key.%s: deletion window must be >= 14 days", [name])
 }
 
-# Any statement that allows kms:Sign must pin the algorithm and require pre-hashed digests.
+# Any statement that allows kms:Sign must pin an approved algorithm and its message type.
 deny contains msg if {
 	some [name, stmt] in policy_statements
-	is_allow(stmt)
-	"kms:Sign" in stmt.actions
-	not has_condition(stmt, "kms:MessageType", "DIGEST")
-	msg := sprintf("aws_iam_policy_document.%s (%s): kms:Sign must require kms:MessageType = DIGEST", [name, stmt.sid])
+	allows_sign(stmt)
+	count(condition_values(stmt, "kms:SigningAlgorithm")) == 0
+	msg := sprintf("aws_iam_policy_document.%s (%s): kms:Sign must pin kms:SigningAlgorithm", [name, stmt.sid])
 }
 
 deny contains msg if {
 	some [name, stmt] in policy_statements
-	is_allow(stmt)
-	"kms:Sign" in stmt.actions
-	not has_condition(stmt, "kms:SigningAlgorithm", "ECDSA_SHA_256")
-	msg := sprintf("aws_iam_policy_document.%s (%s): kms:Sign must pin kms:SigningAlgorithm", [name, stmt.sid])
+	allows_sign(stmt)
+	some algorithm in condition_values(stmt, "kms:SigningAlgorithm")
+	not sign_message_type[algorithm]
+	msg := sprintf("aws_iam_policy_document.%s (%s): signing algorithm %s is not approved", [name, stmt.sid, algorithm])
+}
+
+# One algorithm per statement, with exactly its message type (so a statement can never
+# allow e.g. ECDSA over RAW messages by mixing algorithms).
+deny contains msg if {
+	some [name, stmt] in policy_statements
+	allows_sign(stmt)
+	some algorithm in condition_values(stmt, "kms:SigningAlgorithm")
+	expected := sign_message_type[algorithm]
+	condition_values(stmt, "kms:MessageType") != {expected}
+	msg := sprintf("aws_iam_policy_document.%s (%s): kms:Sign with %s must require kms:MessageType = %s", [name, stmt.sid, algorithm, expected])
 }
 
 # ─────────────────────────────── IAM ────────────────────────────────────────

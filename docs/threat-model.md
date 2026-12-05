@@ -22,9 +22,12 @@ KMS, Secrets Manager, S3) → RPC providers → chains and block explorers.
 | T10 | **Fee spikes or manipulated gas price** | A per-chain gas price ceiling, a minimum balance check, and a deployer funded only for the next release. | [release.toml](../release.toml) |
 | T11 | **Partial multi-chain release** / nonce races | Per-chain isolation. Idempotent CREATE2 re-runs finish only what is missing. One release per environment (`concurrency`). | [engine.py](../engine/release_engine/engine.py) |
 | T12 | **Reorg drops the deployment** | Waits N confirmations, then re-reads the receipt and requires the same `blockHash`. | [engine.py](../engine/release_engine/engine.py) |
-| T13 | **Deployment records rewritten** to hide a malicious release | The manifest has a sha256 and a Sigstore keyless signature bound to the workflow identity. It is stored in S3 Object Lock (WORM) and recorded through a reviewed PR. | [release.yml](../.github/workflows/release.yml), [ledger.tf](../infra/terraform/ledger.tf) |
+| T13 | **Deployment records rewritten** to hide a malicious release | The manifest has a sha256, a Sigstore keyless signature bound to the workflow identity, and an ML-DSA attestation (T16). It is stored in S3 Object Lock (WORM) and recorded through a reviewed PR. | [release.yml](../.github/workflows/release.yml), [ledger.tf](../infra/terraform/ledger.tf) |
 | T14 | **Post-deploy admin takeover** (multisig compromise, unexpected transfer) | Daily drift audit of code hash, `owner()` and `paused()`, which opens an incident issue on drift. Two-step ownership transfer. | [drift.yml](../.github/workflows/drift.yml) |
 | T15 | **Dev shortcuts reach production** (hot key, local chain, dirty tree) | Python guardrails *and* OPA policy, both evaluated before any credential is issued. | [guardrails.py](../engine/release_engine/guardrails.py), [release.rego](../policy/release/release.rego) |
+| T16 | **"Harvest now, forge later"**: a future quantum computer forges ECDSA-signed release records | Each manifest is attested with **ML-DSA-65** (FIPS 204) by a non-exportable KMS key, over SHA-256 *and* SHA3-512 digests. The public key is pinned in the repo, and the engine refuses to attest with any other key. Hybrid with cosign (ECDSA), so a forgery must break both. Policy requires a KMS key of category ≥ 3 in production. | [pq.py](../engine/release_engine/pq.py), [pq.tf](../infra/terraform/pq.tf) |
+| T17 | **Audit baseline rewritten** to hide drift (e.g. `latest.json` edited to match a hijacked owner) | The drift audit verifies the baseline's ML-DSA attestation before trusting it; a mismatch fails the audit. Tested in CI with a forged baseline where every on-chain check passes. | [engine.py](../engine/release_engine/engine.py), [ci.yml](../.github/workflows/ci.yml) |
+| T18 | **"Harvest now, decrypt later"** on secrets in transit (RPC/API keys, STS credentials) | The runner image's OpenSSL 3.5 negotiates hybrid **X25519MLKEM768** TLS with AWS KMS, Secrets Manager and STS (verified). Secrets are short-lived or rotatable. | [crypto-inventory.md](crypto-inventory.md) |
 
 ## Residual risks (known, accepted, documented)
 
@@ -42,3 +45,14 @@ KMS, Secrets Manager, S3) → RPC providers → chains and block explorers.
   egress baseline is known.
 - **SafeVault is a demo artifact.** It is tested (unit, fuzz, invariants, Slither) but not
   audited.
+- **On-chain signatures are not quantum-safe.** EVM transactions and the multisig owners use
+  secp256k1, and no EVM chain accepts post-quantum transaction signatures yet. This can only
+  be fixed at protocol level. The exposure is bounded by the same design as above (the
+  deployer owns nothing and holds only gas money).
+- **`RAW` ML-DSA signing is broad**, like `DIGEST` above: a compromised release session could
+  attest an arbitrary statement. That key signs nothing else, sessions last at most 1 h, every
+  `Sign` raises an alert, and a forged attestation still cannot change what is on-chain.
+- **The GitHub-hosted release job uses OpenSSL 3.0**, so its TLS to AWS is classical
+  (X25519) and it cannot re-verify ML-DSA itself. The workflow verifies the attestation in a
+  pinned OpenSSL 3.5 container instead. Running the whole job in the runner image would close
+  both gaps.

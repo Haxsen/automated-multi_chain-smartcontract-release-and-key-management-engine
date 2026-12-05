@@ -35,3 +35,7 @@ class RpcError(ReleaseError):
 
 class VerificationError(ReleaseError):
     """Post-deployment verification failed (bytecode, owner or explorer)."""
+
+
+class AttestationError(ReleaseError):
+    """A post-quantum (ML-DSA) release attestation could not be created or did not verify."""

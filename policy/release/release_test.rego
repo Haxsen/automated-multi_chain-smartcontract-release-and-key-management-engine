@@ -8,6 +8,15 @@ production_plan := {
 	"production": true,
 	"release": {"name": "safe-vault", "version": "1.0.0", "salt": "safe-vault/v1.0.0"},
 	"signer": {"type": "kms", "key_id": "alias/web3-release-mainnet-deployer"},
+	"attestation": {
+		"type": "kms",
+		"algorithm": "ML-DSA-65",
+		"standard": "NIST FIPS 204",
+		"nist_security_category": 3,
+		"key": "alias/web3-release-mainnet-pq-attestation",
+		"hardware_backed": true,
+		"public_key_pinned": true,
+	},
 	"owner": "0x1111111111111111111111111111111111111111",
 	"expected_deployer": "0x2222222222222222222222222222222222222222",
 	"secrets_source": "aws-secretsmanager",
@@ -89,6 +98,42 @@ test_engine_guardrail_violations_propagate if {
 
 test_duplicate_chain_ids_are_denied if {
 	denied_with(with_patch("/chains/1/chain_id", 1), "duplicate chain ids")
+}
+
+# ── post-quantum attestation ──
+
+test_production_without_pq_attestation_is_denied if {
+	denied_with(with_patch("/attestation", null), "post-quantum (ML-DSA, FIPS 204) attestation")
+}
+
+test_production_with_software_pq_key_is_denied if {
+	denied_with(with_patch("/attestation/type", "openssl"), "non-exportable (kms)")
+}
+
+test_production_with_category_2_is_denied if {
+	plan := json.patch(production_plan, [
+		{"op": "replace", "path": "/attestation/algorithm", "value": "ML-DSA-44"},
+		{"op": "replace", "path": "/attestation/nist_security_category", "value": 2},
+	])
+	denied_with(plan, "category >= 3")
+}
+
+test_production_with_unpinned_pq_key_is_denied if {
+	denied_with(with_patch("/attestation/public_key_pinned", false), "must be pinned")
+}
+
+test_unknown_pq_algorithm_is_denied if {
+	denied_with(with_patch("/attestation/algorithm", "Dilithium2-draft"), "not an approved FIPS 204")
+}
+
+test_software_pq_key_on_public_testnet_warns if {
+	plan := json.patch(production_plan, [
+		{"op": "replace", "path": "/production", "value": false},
+		{"op": "replace", "path": "/attestation/type", "value": "openssl"},
+	])
+	count(release.deny) == 0 with input as plan
+	some msg in release.warn with input as plan
+	contains(msg, "software ML-DSA key")
 }
 
 test_break_glass_signer_warns_on_testnet if {

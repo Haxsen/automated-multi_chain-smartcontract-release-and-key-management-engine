@@ -199,11 +199,20 @@ def test_tampered_bytecode_is_detected():
 # ------------------------------------------------------------------ guardrails
 
 
+PQ_KMS = {
+    "type": "kms",
+    "algorithm": "ML-DSA-65",
+    "nist_security_category": 3,
+    "public_key_pinned": True,
+}
+
+
 def _plan(**overrides):
     plan = {
         "production": False,
         "release": {"version": "1.0.0"},
         "signer": {"type": "kms"},
+        "attestation": PQ_KMS,
         "owner": "0x" + "1" * 40,
         "expected_deployer": "0x" + "2" * 40,
         "verify_explorer": True,
@@ -249,6 +258,23 @@ def test_guardrails_accept_compliant_production_plan():
         (
             {"require_tag": True, "git": {"commit": "a", "dirty": False, "tag": "v0.9.0"}},
             "must be tagged v1.0.0",
+        ),
+        # Post-quantum attestation of production records
+        ({"production": True, "attestation": None}, "post-quantum (ML-DSA, FIPS 204)"),
+        (
+            {"production": True, "attestation": {**PQ_KMS, "type": "openssl"}},
+            "must be non-exportable (kms)",
+        ),
+        (
+            {
+                "production": True,
+                "attestation": {**PQ_KMS, "algorithm": "ML-DSA-44", "nist_security_category": 2},
+            },
+            "NIST category >= 3",
+        ),
+        (
+            {"production": True, "attestation": {**PQ_KMS, "public_key_pinned": False}},
+            "must be pinned",
         ),
     ],
 )

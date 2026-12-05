@@ -9,7 +9,9 @@
               4. simulate; deployer == pinned address;        8. owner() == configured owner
                  balance >= minimum                           9. Etherscan V2 source verification
                                    │
-            manifest.json + sha256 + summary.md + JSONL log ──► (CI) cosign sign + S3 WORM ledger
+            manifest.json + sha256 + summary.md + JSONL log
+                                   │
+            ML-DSA (FIPS 204) attestation, pinned key ──► (CI) cosign sign + S3 WORM ledger
 
 Chains are processed independently: one chain failing never leaves another half-done, and
 because the address is CREATE2-deterministic a re-run only finishes what is missing.
@@ -36,6 +38,7 @@ from release_engine.bytecode import (
 )
 from release_engine.config import Chain, Config, Profile
 from release_engine.errors import (
+    AttestationError,
     ConfigError,
     PolicyViolation,
     PreflightError,
@@ -47,6 +50,7 @@ from release_engine.foundry import Foundry
 from release_engine.gitinfo import GitInfo
 from release_engine.logger import ReleaseLogger, utcnow
 from release_engine.manifest import ChainResult, build_manifest, write_json, write_release_outputs
+from release_engine.pq import Attestor, summary_line
 from release_engine.redact import Redactor
 from release_engine.rpc import RpcClient
 from release_engine.secret_store import SecretStore
@@ -87,6 +91,7 @@ class ReleaseEngine:
         store: SecretStore,
         signer: Signer,
         git: GitInfo,
+        attestor: Attestor | None = None,
         rpc_factory: Callable[[str], RpcClient] | None = None,
         explorer_factory: Callable[[str], Etherscan] | None = None,
         sleep: Callable[[float], None] = time.sleep,
@@ -103,6 +108,7 @@ class ReleaseEngine:
         self.store = store
         self.signer = signer
         self.git = git
+        self.attestor = attestor
         self._rpc_factory = rpc_factory or (lambda url: RpcClient(url, redactor))
         self._explorer_factory = explorer_factory or (lambda key: Etherscan(key, redactor))
         self._sleep = sleep
@@ -129,6 +135,7 @@ class ReleaseEngine:
                 "salt": rel.salt,
             },
             "signer": self.signer.describe(),
+            "attestation": self.attestor.describe() if self.attestor else None,
             "owner": p.owner,
             "expected_deployer": p.expected_deployer,
             "secrets_source": p.secrets_source,
@@ -213,14 +220,44 @@ class ReleaseEngine:
         # Only a full-profile run may replace latest.json (what `audit` checks against).
         latest = None if opts.chains else self.config.deployments_dir / p.name / "latest.json"
         paths = write_release_outputs(out_dir, manifest, latest)
-        self.log.info(
-            "release finished" if manifest["success"] else "release finished WITH FAILURES",
-            event="release_finished",
-            success=manifest["success"],
-            manifest=str(paths["manifest"]),
-        )
-        self._publish_ci_outputs(manifest, paths)
+        try:
+            if self.attestor is not None and not opts.dry_run:
+                paths.update(self._attest(manifest, paths, latest))
+        finally:
+            # Records are on disk either way; CI must still sign, ledger and upload them.
+            self.log.info(
+                "release finished" if manifest["success"] else "release finished WITH FAILURES",
+                event="release_finished",
+                success=manifest["success"],
+                manifest=str(paths["manifest"]),
+            )
+            self._publish_ci_outputs(manifest, paths)
         return manifest, paths
+
+    def _attest(
+        self, manifest: dict[str, Any], paths: dict[str, Path], latest: Path | None
+    ) -> dict[str, Path]:
+        if self.attestor is None:  # explicit check, not assert (asserts vanish under -O)
+            raise ConfigError("no attestation configured")
+        att = self.attestor.attest(paths["manifest"], manifest, latest=latest)
+        sig = att.statement["signature"]
+        self.log.info(
+            f"post-quantum attestation: {sig['algorithm']} (NIST category "
+            f"{sig['nist_security_category']}) via {sig['backend']}, "
+            f"key sha256:{sig['public_key_sha256'][:16]}",
+            event="pq_attested",
+            algorithm=sig["algorithm"],
+            public_key_sha256=sig["public_key_sha256"],
+            self_verified=att.self_verified,
+        )
+        if not att.self_verified:
+            self.log.warning(
+                "OpenSSL < 3.5 on this host, so the ML-DSA signature was not re-verified here: "
+                "run `verify-attestation` (CI does, in a pinned OpenSSL 3.5 image)"
+            )
+        with paths["summary"].open("a", encoding="utf-8") as fh:
+            fh.write("\n" + summary_line(att.statement))
+        return att.paths
 
     def _select_chains(self, names: list[str] | None) -> list[Chain]:
         if not names:
@@ -486,6 +523,10 @@ class ReleaseEngine:
                 f"no release recorded for profile '{self.profile.name}' ({latest})"
             ) from None
 
+        # The baseline itself must be authentic: an attacker who can edit latest.json could
+        # otherwise make drift (e.g. a hijacked owner) look like the recorded release.
+        baseline = self._verify_baseline(latest) if self.attestor else None
+
         chains = {c.name: c for c in self.profile.chains}
         checks: list[dict[str, Any]] = []
         for record in manifest["deployments"]:
@@ -526,7 +567,30 @@ class ReleaseEngine:
             "profile": self.profile.name,
             "release": manifest["release"],
             "checked_at": utcnow(),
-            "ok": bool(checks) and all(not c["issues"] for c in checks),
+            "ok": bool(checks)
+            and all(not c["issues"] for c in checks)
+            and (baseline is None or baseline["verified"]),
+            "baseline_attestation": baseline,
             "checks": checks,
         }
         return report
+
+    def _verify_baseline(self, latest: Path) -> dict[str, Any]:
+        if self.attestor is None:
+            raise ConfigError("no attestation configured")
+        try:
+            statement = self.attestor.verify(latest)
+        except AttestationError as exc:
+            self.log.error(f"baseline attestation: {exc}", event="audit_attestation")
+            return {"verified": False, "issue": str(exc)}
+        sig = statement["signature"]
+        self.log.info(
+            f"baseline {latest.name} carries a valid {sig['algorithm']} attestation",
+            event="audit_attestation",
+        )
+        return {
+            "verified": True,
+            "algorithm": sig["algorithm"],
+            "public_key_sha256": sig["public_key_sha256"],
+            "issued_at": statement["issued_at"],
+        }

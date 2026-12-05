@@ -6,6 +6,8 @@
 #  * "secret:NAME"             -> resolved at runtime from the profile's secret
 #    source (AWS Secrets Manager in CI). RPC URLs embed provider API keys, so they
 #    are secrets. Nothing in this file is sensitive; never paste a key here.
+#  * [profiles.X.attestation] -> post-quantum ML-DSA (NIST FIPS 204) signature over
+#    each release's records, verifiable against a public key pinned under keys/.
 # ─────────────────────────────────────────────────────────────────────────────
 
 [project]
@@ -105,6 +107,11 @@ verify_explorer = false
 type = "anvil"
 address = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
 
+[profiles.local.attestation]
+type = "openssl"                         # software ML-DSA key: dev only (needs OpenSSL >= 3.5)
+algorithm = "ML-DSA-65"
+key = ".pq-keys/local-ml-dsa-65.pem"     # generated on first use, mode 0600, gitignored
+
 [profiles.testnet]
 description = "Sepolia + Arbitrum Sepolia + OP Sepolia, AWS KMS signer"
 chains = ["sepolia", "arbitrum-sepolia", "optimism-sepolia"]
@@ -118,6 +125,12 @@ require_clean_git = true
 [profiles.testnet.signer]
 type = "kms"
 key_id = "${AWS_KMS_KEY_ID}"
+
+[profiles.testnet.attestation]
+type = "kms"                                  # ML_DSA_65 key in AWS KMS, non-exportable
+algorithm = "ML-DSA-65"
+key_id = "${AWS_PQ_KMS_KEY_ID}"
+public_key = "keys/testnet-attestation.pub.pem" # pinned: verification needs no AWS access
 
 [profiles.testnet-break-glass]
 description = "Testnets via a Secrets Manager hot key (fallback when KMS is unavailable)"
@@ -148,3 +161,9 @@ require_tag = true
 [profiles.mainnet.signer]
 type = "kms"
 key_id = "${AWS_KMS_KEY_ID}"
+
+[profiles.mainnet.attestation]
+type = "kms"
+algorithm = "ML-DSA-65"                       # policy: production needs NIST category >= 3
+key_id = "${AWS_PQ_KMS_KEY_ID}"
+public_key = "keys/mainnet-attestation.pub.pem"

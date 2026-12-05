@@ -70,7 +70,7 @@ data "aws_iam_policy_document" "release_permissions" {
   for_each = var.environments
 
   statement {
-    sid       = "SignDeploymentDigestsOnly"
+    sid       = "SignDeploymentDigestsOnly" # EVM transactions (secp256k1) - see kms.tf
     effect    = "Allow"
     actions   = ["kms:Sign"]
     resources = [aws_kms_key.deployer[each.key].arn]
@@ -94,6 +94,33 @@ data "aws_iam_policy_document" "release_permissions" {
     effect    = "Allow"
     actions   = ["kms:GetPublicKey", "kms:DescribeKey"]
     resources = [aws_kms_key.deployer[each.key].arn]
+  }
+
+  # Post-quantum (ML-DSA-65) signature over the release records - see pq.tf.
+  statement {
+    sid       = "SignReleaseAttestationsPostQuantum"
+    effect    = "Allow"
+    actions   = ["kms:Sign"]
+    resources = [aws_kms_key.attestation[each.key].arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:SigningAlgorithm"
+      values   = ["ML_DSA_SHAKE_256"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:MessageType"
+      values   = ["RAW"]
+    }
+  }
+
+  statement {
+    sid       = "CheckAttestationKeyAgainstPin"
+    effect    = "Allow"
+    actions   = ["kms:GetPublicKey", "kms:DescribeKey"]
+    resources = [aws_kms_key.attestation[each.key].arn]
   }
 
   statement {

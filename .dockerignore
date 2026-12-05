@@ -12,3 +12,4 @@ infra/**/.terraform
 infra/**/*.tfstate*
 *.env
 .env*
+.pq-keys

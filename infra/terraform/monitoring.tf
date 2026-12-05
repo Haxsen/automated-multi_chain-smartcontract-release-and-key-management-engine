@@ -19,24 +19,28 @@ resource "aws_sns_topic_subscription" "email" {
 }
 
 locals {
-  deployer_key_arns = [for k in aws_kms_key.deployer : k.arn]
+  # Deployer (secp256k1) and post-quantum attestation (ML-DSA-65) keys alike.
+  signing_key_arns = concat(
+    [for k in aws_kms_key.deployer : k.arn],
+    [for k in aws_kms_key.attestation : k.arn],
+  )
 
   alert_rules = {
-    deployer-key-signing = {
-      description = "Informational: a deployer key signed a transaction"
+    signing-key-usage = {
+      description = "Informational: a release key signed (deployment tx or PQ attestation)"
       pattern = {
         source        = ["aws.kms"]
         "detail-type" = ["AWS API Call via CloudTrail"]
         detail = {
           eventSource = ["kms.amazonaws.com"]
           eventName   = ["Sign"]
-          resources   = { ARN = local.deployer_key_arns }
+          resources   = { ARN = local.signing_key_arns }
         }
       }
     }
 
-    deployer-key-tampering = {
-      description = "CRITICAL: deployer key disabled, scheduled for deletion, re-policied or granted"
+    signing-key-tampering = {
+      description = "CRITICAL: a release signing key was disabled, scheduled for deletion, re-policied or granted"
       pattern = {
         source        = ["aws.kms"]
         "detail-type" = ["AWS API Call via CloudTrail"]
@@ -46,7 +50,7 @@ locals {
             "DisableKey", "ScheduleKeyDeletion", "PutKeyPolicy", "CreateGrant",
             "UpdateAlias", "DeleteAlias", "ImportKeyMaterial",
           ]
-          resources = { ARN = local.deployer_key_arns }
+          resources = { ARN = local.signing_key_arns }
         }
       }
     }

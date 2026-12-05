@@ -47,11 +47,14 @@ jobs:
       DRY_RUN: ${{ inputs.dry_run || false }}
       PYTHONPATH: engine
       CONFTEST_IMAGE: openpolicyagent/conftest@sha256:0e77cdf7c1fcde035f3c579e4aaa6664ee2a8be5777eaa9af9f520cdd02280c0 # v0.71.1
+      # Ships OpenSSL 3.5 (native FIPS 204 ML-DSA); the runner's Ubuntu 24.04 has 3.0.
+      PQ_VERIFY_IMAGE: python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
       # GitHub Environment *variables* - identifiers, not secrets. There are no GitHub
       # secrets at all: credentials come from OIDC, RPC/API keys from Secrets Manager.
       RELEASE_OWNER: ${{ vars.RELEASE_OWNER }}
       EXPECTED_DEPLOYER: ${{ vars.EXPECTED_DEPLOYER }}
       AWS_KMS_KEY_ID: ${{ vars.AWS_KMS_KEY_ID }}
+      AWS_PQ_KMS_KEY_ID: ${{ vars.AWS_PQ_KMS_KEY_ID }}
       RELEASE_SECRET_ID: ${{ vars.RELEASE_SECRET_ID }}
     outputs:
       manifest: ${{ steps.release.outputs.manifest }}
@@ -92,17 +95,29 @@ jobs:
           role-session-name: release-${{ github.run_id }}-${{ github.run_attempt }}
           role-duration-seconds: 3600
 
-      - name: Release - sign in KMS, verify bytecode/owner/source, record
+      - name: Release - sign in KMS, verify bytecode/owner/source, record, ML-DSA attest
         id: release
         run: |
           args=(release --profile "$PROFILE")
           if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
           python -m release_engine "${args[@]}"
 
+      - name: Verify the post-quantum attestation independently (pinned key, OpenSSL 3.5)
+        if: always() && steps.release.outputs.manifest != '' && env.DRY_RUN != 'true'
+        env:
+          MANIFEST: ${{ steps.release.outputs.manifest }}
+        run: |
+          docker run --rm --network none -v "$PWD:$PWD:ro" -w "$PWD" -e PYTHONPATH="$PWD/engine" "$PQ_VERIFY_IMAGE" \
+            python -m release_engine verify-attestation --manifest "$MANIFEST" \
+              --public-key "keys/${PROFILE}-attestation.pub.pem"
+
       - name: Install cosign
         if: always() && steps.release.outputs.manifest != ''
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
 
+      # Hybrid signing: the classical Sigstore signature (bound to this workflow's OIDC
+      # identity, logged in Rekor) sits alongside the ML-DSA attestation above, so the record
+      # stays trustworthy unless BOTH ECDSA and ML-DSA are broken.
       - name: Sign manifest (Sigstore keyless, bound to this workflow's identity)
         if: always() && steps.release.outputs.manifest != ''
         env:

@@ -4,8 +4,11 @@
     release-engine plan    --profile testnet      emit the policy-checkable plan (no secrets)
     release-engine release --profile testnet      deploy + verify across every chain in the profile
     release-engine audit   --profile testnet      drift detection against the last release
+    release-engine verify-attestation --profile testnet
+                                                  verify the ML-DSA (post-quantum) attestation
 
-Exit codes: 0 success, 1 release/audit failure, 2 config or policy refusal, 130 interrupted.
+Exit codes: 0 success, 1 release/audit/verification failure, 2 config or policy refusal,
+130 interrupted.
 """
 
 from __future__ import annotations
@@ -16,14 +19,15 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from release_engine import __version__, gitinfo, guardrails
 from release_engine.config import Config, Profile, load_config
 from release_engine.engine import ReleaseEngine, ReleaseOptions
 from release_engine.errors import ConfigError, PolicyViolation, ReleaseError
 from release_engine.foundry import Foundry
-from release_engine.logger import ReleaseLogger
-from release_engine.manifest import render_summary
+from release_engine.logger import ReleaseLogger, utcnow
+from release_engine.pq import OpenSsl, build_attestor, pem_to_der, verify_attestation
 from release_engine.redact import Redactor
 from release_engine.secret_store import build_secret_store
 from release_engine.signers import build_signer
@@ -48,7 +52,38 @@ def build_engine(
         store=store,
         signer=build_signer(profile.signer, store),
         git=gitinfo.collect(config.root),
+        attestor=(
+            build_attestor(profile.attestation, config.root, clock=utcnow)
+            if profile.attestation
+            else None
+        ),
     )
+
+
+def verify_command(args: argparse.Namespace, config: Config) -> dict[str, Any]:
+    """Verify against an explicit key (no profile, no env) or the profile's pinned key."""
+    openssl = OpenSsl()
+    manifest: Path | None = args.manifest
+    if args.profile:
+        profile = config.load_profile(args.profile)
+        if profile.attestation is None:
+            raise ConfigError(f"profile {profile.name!r} has no [attestation] table")
+        attestor = build_attestor(
+            profile.attestation, config.root, clock=utcnow, openssl=openssl, generate_keys=False
+        )
+        manifest = manifest or (
+            config.deployments_dir / profile.name / config.release.version / "manifest.json"
+        )
+        trusted = (
+            pem_to_der(args.public_key.read_bytes())
+            if args.public_key
+            else attestor.trusted_public_key()
+        )
+    elif manifest and args.public_key:
+        trusted = pem_to_der(args.public_key.read_bytes())
+    else:
+        raise ConfigError("give --profile, or both --manifest and --public-key")
+    return verify_attestation(manifest, trusted, openssl)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -90,6 +125,18 @@ def _parser() -> argparse.ArgumentParser:
         "state, so it can use low-privilege read-only RPC keys instead of the release secret. "
         "Deliberately not available for `release`.",
     )
+
+    verify = sub.add_parser(
+        "verify-attestation",
+        help="verify a release's post-quantum (ML-DSA, FIPS 204) attestation",
+        description="Checks the ML-DSA signature with OpenSSL >= 3.5 against a pinned public "
+        "key, then the manifest's SHA-256 and SHA3-512 digests. Needs no AWS access.",
+    )
+    verify.add_argument("--profile", help="use this profile's pinned key and latest records")
+    verify.add_argument(
+        "--manifest", type=Path, help="manifest to check (default: the profile's current version)"
+    )
+    verify.add_argument("--public-key", type=Path, help="trusted ML-DSA public key (PEM)")
     return parser
 
 
@@ -104,6 +151,21 @@ def main(argv: list[str] | None = None) -> int:
             for name in config.profile_names():
                 desc = config.raw_profiles[name].get("description", "")
                 print(f"{name:<18} {desc}")
+            return 0
+
+        if args.command == "verify-attestation":
+            statement = verify_command(args, config)
+            sig, pred = statement["signature"], statement["predicate"]
+            print(
+                f"OK  {sig['algorithm']} attestation verified ({sig['standard']}, "
+                f"security category {sig['nist_security_category']})\n"
+                f"    release   {pred['release']} -> {pred['profile']} "
+                f"at {pred['deterministic_address']}\n"
+                f"    subject   {statement['subject']['name']} "
+                f"sha3-512 {statement['subject']['digest']['sha3_512'][:32]}...\n"
+                f"    key       sha256:{sig['public_key_sha256']} ({sig['backend']})\n"
+                f"    issued    {statement['issued_at']}"
+            )
             return 0
 
         profile = config.load_profile(args.profile)
@@ -135,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
                     skip_build=args.skip_build,
                 )
             )
-            sys.stdout.write("\n" + render_summary(manifest))
+            sys.stdout.write("\n" + paths["summary"].read_text(encoding="utf-8"))
             sys.stdout.write(f"\nmanifest: {paths['manifest']}\n")
             return 0 if manifest["success"] else 1
 

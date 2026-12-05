@@ -12,6 +12,8 @@ from typing import Any
 # Chain ids of local dev networks (anvil/hardhat). Dev signers may only ever touch these.
 LOCAL_CHAIN_IDS = frozenset({31337, 31338, 31339, 1337})
 HARDWARE_BACKED_SIGNERS = frozenset({"kms", "ledger"})
+# Long-lived records need >= NIST category 3 (ML-DSA-65/87); ML-DSA-44 is category 2.
+MIN_PRODUCTION_PQ_CATEGORY = 3
 
 
 def evaluate(plan: dict[str, Any]) -> list[str]:
@@ -52,5 +54,24 @@ def evaluate(plan: dict[str, Any]) -> list[str]:
         local = [c["name"] for c in chains if c["chain_id"] in LOCAL_CHAIN_IDS]
         if local:
             violations.append(f"production profile must not include local chains: {local}")
+        violations += _production_attestation(plan.get("attestation"))
 
     return violations
+
+
+def _production_attestation(att: dict[str, Any] | None) -> list[str]:
+    if not att:
+        return ["production requires a post-quantum (ML-DSA, FIPS 204) release attestation"]
+    found: list[str] = []
+    if att["type"] != "kms":
+        found.append(
+            f"production attestation key must be non-exportable (kms), not {att['type']!r}"
+        )
+    if att["nist_security_category"] < MIN_PRODUCTION_PQ_CATEGORY:
+        found.append(
+            f"production attestation needs NIST category >= {MIN_PRODUCTION_PQ_CATEGORY} "
+            f"(ML-DSA-65/87), not {att['algorithm']}"
+        )
+    if not att["public_key_pinned"]:
+        found.append("production attestation public key must be pinned (committed) in the repo")
+    return found

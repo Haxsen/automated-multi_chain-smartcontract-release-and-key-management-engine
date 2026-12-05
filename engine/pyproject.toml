@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "release-engine"
-version = "0.1.0"
+version = "0.2.0"
 description = "Secure multi-chain smart contract release & key management engine (Foundry + AWS KMS)"
 requires-python = ">=3.11"
 license = { text = "MIT" }

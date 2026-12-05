@@ -28,8 +28,12 @@ infra/**/crash.log
 .env
 .env.*
 *.pem
+# ...except pinned PUBLIC keys (ML-DSA attestation), which are committed on purpose
+!keys/*.pub.pem
 *.key
 keystore/
+# Local dev ML-DSA private keys
+.pq-keys/
 
 # OS / editor
 .DS_Store

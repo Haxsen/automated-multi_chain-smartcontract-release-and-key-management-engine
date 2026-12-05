@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from release_engine.errors import ConfigError
+from release_engine.pq import ALGORITHMS, DEFAULT_ALGORITHM
 
 ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
@@ -24,6 +25,8 @@ _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 SECRET_PREFIX = "secret:"  # noqa: S105 - a reference marker, not a credential
 SIGNER_TYPES = frozenset({"kms", "secretsmanager", "ledger", "anvil"})
+ATTESTATION_TYPES = frozenset({"kms", "openssl"})
+_ATTESTATION_KEYS = frozenset({"type", "algorithm", "key", "key_id", "public_key"})
 
 
 def interpolate(value: str, env: Mapping[str, str], where: str) -> str:
@@ -79,6 +82,17 @@ class SignerConfig:
 
 
 @dataclass(frozen=True)
+class AttestationConfig:
+    """Post-quantum (ML-DSA) attestation of release records. Paths are relative to release.toml."""
+
+    type: str  # kms | openssl
+    algorithm: str = DEFAULT_ALGORITHM
+    key: str | None = None  # openssl: private key file (dev only, gitignored)
+    key_id: str | None = None  # kms: key id / alias ARN
+    public_key: str | None = None  # pinned SPKI PEM, committed to the repo
+
+
+@dataclass(frozen=True)
 class Release:
     name: str
     version: str
@@ -113,6 +127,7 @@ class Profile:
     require_clean_git: bool
     require_tag: bool
     production: bool
+    attestation: AttestationConfig | None = None
 
     @property
     def secrets_source(self) -> str:
@@ -174,6 +189,11 @@ class Config:
             require_clean_git=bool(raw.get("require_clean_git", False)),
             require_tag=bool(raw.get("require_tag", False)),
             production=bool(raw.get("production", False)),
+            attestation=(
+                _load_attestation(raw["attestation"], f"{where}.attestation")
+                if "attestation" in raw
+                else None
+            ),
         )
         _validate_profile(profile, where)
         return profile
@@ -202,6 +222,30 @@ class Config:
         if chain.max_gas_price_gwei <= 0:
             raise ConfigError(f"{where}.max_gas_price_gwei must be > 0")
         return chain
+
+
+def _load_attestation(raw: Any, where: str) -> AttestationConfig:
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where} must be a table")
+    unknown = sorted(set(raw) - _ATTESTATION_KEYS)
+    if unknown:
+        raise ConfigError(f"{where}: unknown keys {unknown}")
+    if raw.get("type") not in ATTESTATION_TYPES:
+        raise ConfigError(f"{where}.type must be one of {sorted(ATTESTATION_TYPES)}")
+    cfg = AttestationConfig(**{k: str(v) for k, v in raw.items()})
+    if cfg.algorithm not in ALGORITHMS:
+        raise ConfigError(f"{where}.algorithm must be one of {sorted(ALGORITHMS)}")
+    if cfg.type == "openssl" and not cfg.key:
+        raise ConfigError(f"{where}.key (private key path) is required for the openssl backend")
+    if cfg.type == "kms":
+        if not cfg.key_id:
+            raise ConfigError(f"{where}.key_id is required for the kms backend")
+        if not cfg.public_key:
+            raise ConfigError(
+                f"{where}.public_key is required for kms: records must verify against a key "
+                "pinned in the repository, without AWS access"
+            )
+    return cfg
 
 
 def _validate_profile(p: Profile, where: str) -> None:

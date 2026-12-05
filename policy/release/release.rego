@@ -15,6 +15,13 @@ missing(value) if value == null
 
 missing(value) if value == ""
 
+# Post-quantum attestation of the release records (NIST FIPS 204 ML-DSA).
+attestation := object.get(input, "attestation", null)
+
+approved_pq_algorithms := {"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"}
+
+min_production_pq_category := 3
+
 # ─────────────────────────────── every profile ──────────────────────────────
 
 deny contains msg if {
@@ -54,6 +61,12 @@ deny contains msg if {
 deny contains msg if {
 	count({c.chain_id | some c in input.chains}) != count(input.chains)
 	msg := "duplicate chain ids in one release"
+}
+
+deny contains msg if {
+	attestation != null
+	not attestation.algorithm in approved_pq_algorithms
+	msg := sprintf("attestation algorithm %v is not an approved FIPS 204 ML-DSA parameter set", [attestation.algorithm])
 }
 
 # ─────────────────────────────── production ─────────────────────────────────
@@ -127,6 +140,32 @@ deny contains msg if {
 	msg := "separation of duties: the deployer key must not own the contracts"
 }
 
+# Records outlive the cryptography that signs them: production records must also carry a
+# signature that stays unforgeable against a quantum adversary ("harvest now, forge later").
+deny contains msg if {
+	input.production
+	attestation == null
+	msg := "production releases must carry a post-quantum (ML-DSA, FIPS 204) attestation"
+}
+
+deny contains msg if {
+	input.production
+	attestation.type != "kms"
+	msg := sprintf("production attestation key must be non-exportable (kms), not %q", [attestation.type])
+}
+
+deny contains msg if {
+	input.production
+	attestation.nist_security_category < min_production_pq_category
+	msg := sprintf("production attestation needs NIST security category >= %d (ML-DSA-65/87), not %s", [min_production_pq_category, attestation.algorithm])
+}
+
+deny contains msg if {
+	input.production
+	attestation.public_key_pinned != true
+	msg := "production attestation public key must be pinned in the repository"
+}
+
 # ─────────────────────────────── warnings ───────────────────────────────────
 
 warn contains msg if {
@@ -140,4 +179,19 @@ warn contains msg if {
 	some chain in input.chains
 	not chain.chain_id in local_chain_ids
 	msg := sprintf("%s: public-chain release without require_clean_git", [chain.name])
+}
+
+warn contains msg if {
+	attestation.type == "openssl"
+	some chain in input.chains
+	not chain.chain_id in local_chain_ids
+	msg := sprintf("%s: records attested with a software ML-DSA key - use the KMS attestation key", [chain.name])
+}
+
+warn contains msg if {
+	not input.production
+	attestation == null
+	some chain in input.chains
+	not chain.chain_id in local_chain_ids
+	msg := sprintf("%s: public-chain release without a post-quantum attestation", [chain.name])
 }

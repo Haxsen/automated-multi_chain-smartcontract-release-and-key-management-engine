@@ -31,6 +31,10 @@ jobs:
       RELEASE_OWNER: ${{ vars.RELEASE_OWNER }}
       EXPECTED_DEPLOYER: ${{ vars.EXPECTED_DEPLOYER }}
       AWS_KMS_KEY_ID: ${{ vars.AWS_KMS_KEY_ID }}
+      AWS_PQ_KMS_KEY_ID: ${{ vars.AWS_PQ_KMS_KEY_ID }}
+      # The audit verifies the baseline's ML-DSA attestation, which needs OpenSSL >= 3.5;
+      # this image has it (Ubuntu 24.04 ships 3.0).
+      PYTHON_IMAGE: python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,12 +46,7 @@ jobs:
           if [ -f "deployments/${PROFILE}/latest.json" ]; then echo "released=true" >> "$GITHUB_OUTPUT"
           else echo "::notice::no ${PROFILE} release recorded yet"; fi
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: steps.check.outputs.released == 'true'
-        with:
-          python-version: "3.12"
-
-      - name: Audit live state
+      - name: Audit live state + verify the baseline's post-quantum attestation
         if: steps.check.outputs.released == 'true'
         env:
           SEPOLIA_RPC_URL: ${{ secrets.SEPOLIA_RPC_URL }}
@@ -56,7 +55,13 @@ jobs:
           ETHEREUM_RPC_URL: ${{ secrets.ETHEREUM_RPC_URL }}
           ARBITRUM_RPC_URL: ${{ secrets.ARBITRUM_RPC_URL }}
           OPTIMISM_RPC_URL: ${{ secrets.OPTIMISM_RPC_URL }}
-        run: python -m release_engine audit --profile "$PROFILE" --secrets env --out audit.json
+        # `-e NAME` forwards values from this step's environment; they never appear in argv.
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo -e PYTHONPATH=/repo/engine -e GITHUB_ACTIONS \
+            -e RELEASE_OWNER -e EXPECTED_DEPLOYER -e AWS_KMS_KEY_ID -e AWS_PQ_KMS_KEY_ID \
+            -e SEPOLIA_RPC_URL -e ARBITRUM_SEPOLIA_RPC_URL -e OPTIMISM_SEPOLIA_RPC_URL \
+            -e ETHEREUM_RPC_URL -e ARBITRUM_RPC_URL -e OPTIMISM_RPC_URL \
+            "$PYTHON_IMAGE" python -m release_engine audit --profile "$PROFILE" --secrets env --out audit.json
 
       - name: Open incident issue
         if: failure() && steps.check.outputs.released == 'true'

@@ -10,8 +10,9 @@ FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb
 LABEL org.opencontainers.image.title="release-engine-runner" \
       org.opencontainers.image.description="Multi-chain smart contract release & key management engine"
 
+# openssl >= 3.5 (Debian trixie) provides native FIPS 204 ML-DSA for the PQ attestation.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates \
+ && apt-get install -y --no-install-recommends git ca-certificates openssl \
  && rm -rf /var/lib/apt/lists/* \
  # The workspace is bind-mounted with a different owner; git must still read provenance.
  && git config --system --add safe.directory '*'
